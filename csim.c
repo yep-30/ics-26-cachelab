@@ -58,8 +58,70 @@ static void usage(const char *prog)
  */
 static void access_cache(uint64_t addr)
 {
-    (void)addr;
-    (void)tick;
+    uint64_t set, tag;
+    line_t *lines;
+    int i;
+    int hit = 0;
+    int victim = -1;
+
+    /* Advance the global clock so larger last_used means more recent. */
+    tick++;
+
+    /* Set index: bits [b, b+s). Tag: everything above. Guard against
+     * shifting by 64 (possible when s == 0, b == 64) and handle s == 0
+     * (single set) and b + s == 64 (empty tag field). */
+    if (s == 0) {
+        set = 0;
+    } else {
+        set = (addr >> b) & (((uint64_t)1 << s) - 1);
+    }
+    if (b + s >= 64) {
+        tag = 0;
+    } else {
+        tag = addr >> (b + s);
+    }
+
+    lines = cache + (size_t)set * (size_t)E;
+
+    /* Search for the tag; track the first invalid line as the victim. */
+    for (i = 0; i < E; i++) {
+        if (lines[i].valid && lines[i].tag == tag) {
+            hit = 1;
+            break;
+        }
+        if (victim < 0 && !lines[i].valid)
+            victim = i;
+    }
+
+    if (hit) {
+        hits++;
+        lines[i].last_used = tick;
+        if (verbose)
+            printf(" hit");
+        return;
+    }
+
+    misses++;
+    if (victim >= 0) {
+        /* Free an invalid slot: no eviction. */
+        lines[victim].valid = 1;
+        lines[victim].tag = tag;
+        lines[victim].last_used = tick;
+        if (verbose)
+            printf(" miss");
+    } else {
+        /* Full set: evict the least recently used line. */
+        int lru = 0;
+        for (i = 1; i < E; i++) {
+            if (lines[i].last_used < lines[lru].last_used)
+                lru = i;
+        }
+        lines[lru].tag = tag;
+        lines[lru].last_used = tick;
+        evictions++;
+        if (verbose)
+            printf(" miss eviction");
+    }
 }
 
 /* replay - run every data access in the trace through the cache */

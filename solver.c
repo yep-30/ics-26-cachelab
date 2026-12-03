@@ -1,119 +1,87 @@
 /*
- * solver.c - Lab4 Bonus: reverse-engineer a mystery cache.
+ * solver.c - 缓存逆向 (Lab4 Bonus)
  *
- * 32-bit addresses; cache = 2^s sets x E lines x 2^b bytes; the set index is
- * bits [b, b+s) of the address, so the block at address t*2^(b+q) lands in
- *   set 0                    if q >= s,
- *   set t mod 2^(s-q)        if q < s.
- * That is the only fact used below.
- *
- * b: flush, load 0, then probe 1<<k, k = 0,1,... . While k < b the probe is
- *    still inside block 0 (hit). At k = b it is block 1, which is a different
- *    set because s >= 1, so block 0 survived and the probe misses.
- *
- * E: with q = 9 all probed blocks share set 0 (s <= 9), so the first L whose
- *    reload misses is E + 1, whatever the replacement policy: E + 1 distinct
- *    blocks cannot fit into E lines.
- *
- * s: at L = E + 1, a q < s spreads the blocks over 2^(s-q) >= 2 sets, each
- *    holding at most ceil((E+1)/2) <= E of them, so every reload hits; a
- *    q >= s puts them all in set 0 and the reload misses. The smallest q
- *    that misses is therefore s.
- *
- * write_allocate: flush, store X, load X. A hit means the store miss brought
- *    the block in.
- *
- * policy (E > 1): fill blocks 0..E-1, touch block 0, load block E to force a
- *    replacement, then test blocks 0 and 1. LRU must keep 0 and drop 1; FIFO
- *    (insertion order, hits ignored) must drop 0 and keep 1. Repeating the
- *    trial TR times makes RANDOM imitate either answer with probability
- *    (1/16)^TR, so any mixed outcome is classified as RANDOM.
+ * 只能靠 cache_load/store 的命中与否猜出 b, s, E, policy, write_allocate.
+ * 全程只用一个事实: 块 t*2^(b+q) 在 q>=s 时全落 0 组, q<s 时散到 t mod 2^(s-q) 组.
+ * 顺序: b -> E -> s -> 写分配 -> 策略(测 s 之前必须先测 E, 因为要用 E+1 造溢出).
  */
 #include "solver.h"
 
-#define EMAX 16      /* largest possible associativity */
-#define QMAX 9       /* largest possible set index bits */
-#define TR   3000    /* policy trials */
+#define QMAX 9        /* s 的上限 */
+#define EMAX 16       /* E 的上限 */
+#define TR   3000     /* 策略重复轮数 */
 
-static unsigned stride_at(int b, int q)
-{
-    return 1u << (b + q);
-}
-
-/* Load L blocks at spacing 2^(b+q), then reload them. 1 = some reload
- * missed (so those blocks overflowed a set), 0 = all hit. */
+/* 装 L 个间隔 2^(b+q) 的块再重读, 返回是否有缺失 */
 static int fill_then_miss(int b, int q, int L)
 {
-    unsigned st = stride_at(b, q);
+    unsigned st = 1u << (b + q);
     int t;
 
     cache_flush();
     for (t = 0; t < L; t++)
         cache_load((uint32_t)((unsigned)t * st));
-    for (t = 0; t < L; t++) {
+    for (t = 0; t < L; t++)
         if (!cache_load((uint32_t)((unsigned)t * st)))
             return 1;
-    }
     return 0;
 }
 
 void solve(void)
 {
-    int b, s, E, q, L, policy, wa, trial, h0 = 0, h1 = 0;
+    int b, s, E, L, q, policy, wa, tr, h0 = 0, h1 = 0;
     unsigned st;
 
-    /* --- block offset bits b --- */
+    /* b: 读 0 装块 0, 依次试 1<<k. k<b 还在块 0 内(命中),
+     * k=b 到了块 1 且 s>=1 保证不同组 -> 必缺失, 第一个缺失的 k 即 b. */
     cache_flush();
     cache_load(0);
     b = 0;
     while (b < 31 && cache_load(1u << b))
         b++;
-    if (b < 3)
-        b = 3;                 /* spec range is 3..7 */
 
-    /* --- associativity E from an all-set-0 probe (q = QMAX >= s) --- */
+    /* E: q=9 保证所有块进 0 组, 装到 E+1 个必溢出(E+1 个块塞不进 E 行,
+     * 与替换策略无关), 所以第一个缺失的 L 减 1 就是 E. */
     E = EMAX;
-    for (L = 1; L <= EMAX + 1; L++) {
+    for (L = 1; L <= EMAX + 1; L++)
         if (fill_then_miss(b, QMAX, L)) {
             E = L - 1;
             break;
         }
-    }
 
-    /* --- set index bits s: smallest q whose E+1 blocks collide --- */
+    /* s: 固定 L=E+1. q<s 时块散进 >=2 组, 最满的组 <= ceil((E+1)/2) 个装得下
+     * -> 全命中; q>=s 全挤一组 -> 必缺失. 第一个缺失的 q 就是 s. */
     s = QMAX;
-    for (q = 1; q <= QMAX; q++) {
+    for (q = 1; q <= QMAX; q++)
         if (fill_then_miss(b, q, E + 1)) {
             s = q;
             break;
         }
-    }
 
-    /* --- write allocate --- */
+    /* 写分配: 清空 -> 写 X -> 读 X, 读命中 = 写缺失把块调进来了 */
     st = 1u << 20;
     cache_flush();
     cache_store(st);
     wa = cache_load(st) ? 1 : 0;
 
-    /* --- replacement policy --- */
-    policy = POLICY_LRU;       /* not graded when E == 1 */
+    /* 策略: 装满块 0..E-1 -> 读 0(变"最近用") -> 读 E 逼出一次换出.
+     * LRU 换 1(读1缺/读0中), FIFO 换 0(读1中/读0缺), 二者必居其一.
+     * 坑: 必须先探块 1 再探块 0! 反过来在 LRU 下先读 0 会缺, 这次缺失
+     * 又把 0 装回来换掉别的行, 块 1 的结果就被污染成 RANDOM 了.
+     * RANDOM 连续 TR 轮都装作确定性策略的概率 <= (15/16)^3000, 忽略不计. */
+    policy = POLICY_LRU;                 /* E=1 不评策略, 填什么都行 */
     if (E > 1) {
-        st = stride_at(b, s);
-        for (trial = 0; trial < TR; trial++) {
+        st = 1u << (b + s);              /* 同组相邻块的地址间隔 */
+        for (tr = 0; tr < TR; tr++) {
             int t;
 
             cache_flush();
             for (t = 0; t < E; t++)
                 cache_load((uint32_t)((unsigned)t * st));
-            cache_load(0);                                /* touch block 0 */
-            cache_load((uint32_t)((unsigned)E * st));     /* force eviction */
-            /* Check block 1 before block 0: a block-0 miss below would
-             * reload block 0 and evict another line, corrupting the answer
-             * for block 1. LRU evicted 1 (block 1 miss, block 0 hit);
-             * FIFO evicted 0 (block 1 hit, block 0 miss). */
-            if (cache_load(st))
+            cache_load(0);                               /* 刷新块 0 */
+            cache_load((uint32_t)((unsigned)E * st));    /* 逼出一次换出 */
+            if (cache_load(st))                          /* 先探块 1 */
                 h1++;
-            if (cache_load(0))
+            if (cache_load(0))                           /* 再探块 0 */
                 h0++;
         }
         if (h0 == TR && h1 == 0)

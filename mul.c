@@ -19,11 +19,9 @@ int is_mul(int M, int N, int A[N][M], int B[M][N], int C[N][N]);
  *     for that string to identify the multiply function to be graded.
  *     C starts out holding garbage, so every element of C must be written.
  *
- * 组号公式(行距 32, 块 = 8 个 int):
- *   A[i][k] -> (4i + k/8) mod 32    B[k][j] -> (4k + j/8) mod 32    C[i][j] -> (4i + j/8) mod 32
- * B[k][jj..jj+3] 是同一个块: 装载一次, 3 行 x 4 列 = 12 次乘加全用它.
- * 一次算 3 行 x 4 列, 12 个部分和放局部变量, a0 中转读 A(-O0 下不内联读,
- * 否则 A 块和 B 块同组会互挤). 计预算: a0 + c0..c11 = 13 个 int, 在 16 内.
+ * 落组(行距 32): A[i][k]=(4i+k/8)%32, B[k][j]=(4k+j/8)%32, C[i][j]=(4i+j/8)%32.
+ * 3 行 x 4 列, B[k][jj..jj+3] 同块装一次喂 12 次乘加; a0 中转读 A(别内联,
+ * 否则 A、B 同组互挤). a0 + c0..c11 = 13 个 int, 在 16 内.
  */
 char mul_submit_desc[] = "Multiply submission";
 void mul_submit(int M, int N, int A[N][M], int B[M][N], int C[N][N])

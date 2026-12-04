@@ -51,10 +51,8 @@ static void usage(const char *prog)
 /*
  * access_cache - simulate one data access at addr.
  *
- * 算组号和 tag, 在组里找 tag: 命中刷新时间戳; 缺失有空行占最小编号的空行
- * (只算 miss); 组满则换出 last_used 最小的行 (miss 和 eviction 都加一).
- * 坑1: b+s 最大到 64, addr >> 64 是未定义行为, 单独判; s==0 也另走一支.
- * 坑2: -v 时只追加 " hit" / " miss" / " miss eviction", 不换行(框架补).
+ * 命中刷时间戳; 缺失有空行只算 miss; 组满换出 last_used 最小行(miss+eviction).
+ * b+s 到 64 不能移位, s==0 另判; -v 只追加单词不换行.
  */
 static void access_cache(uint64_t addr)
 {

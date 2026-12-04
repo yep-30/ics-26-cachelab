@@ -1,10 +1,15 @@
 /*
- * csim.c - 缓存模拟器 (Lab4 Part A)
+ * csim.c - Cache Lab Part A.
  *
- * ./csim [-hv] -s <s> -E <E> -b <b> -t <trace>
- * 只补 access_cache(): 算组号和 tag, 判命中/缺失/替换, 更新 LRU, 维护计数.
- * 参数解析 / 分配 / 读 trace / 打印都由框架完成, M 指令框架会拆成两次调用.
- * LRU 用全局计数器 tick: 每访问 +1 写进 last_used, 换出时挑最小的.
+ * Complete access_cache() so the simulator matches the supplied csim-ref.
+ *     ./csim [-hv] -s <s> -E <E> -b <b> -t <tracefile>
+ *
+ * The cache has S = 2^s sets, E lines per set and B = 2^b byte blocks.
+ * Replacement is LRU. Assume each access stays within one block.
+ * The template parses arguments, allocates and frees the cache, and reads
+ * the trace. Replay skips instruction loads (I) and treats a modify (M)
+ * as two accesses to the same address. printSummary() prints the totals
+ * and writes them to .csim_results.
  */
 
 #include <errno.h>
@@ -18,16 +23,16 @@
 typedef struct {
     int valid;
     uint64_t tag;
-    uint64_t last_used;   /* 大的更新 */
+    uint64_t last_used;   /* larger means more recently used */
 } line_t;
 
 static int s = -1, E = -1, b = -1, verbose = 0;
-/* 第 i 组占 cache[i*E] 起的连续 E 行 */
+/* Set i occupies E consecutive lines starting at cache[(size_t)i * E]. */
 static line_t *cache = NULL;
 static uint64_t tick = 0;
 static int hits = 0, misses = 0, evictions = 0;
 
-/* usage - 打印帮助 */
+/* usage - print the help message */
 static void usage(const char *prog)
 {
     printf("Usage: %s [-hv] -s <num> -E <num> -b <num> -t <file>\n", prog);
@@ -44,9 +49,10 @@ static void usage(const char *prog)
 }
 
 /*
- * access_cache - 模拟一次访存
- * 三种结果: 命中 -> 刷新时间戳; 缺失有空行 -> 占最小编号的空行(不算替换);
- * 缺失且组满 -> 换出 last_used 最小的行, miss 和 eviction 都 +1.
+ * access_cache - simulate one data access at addr.
+ *
+ * 算组号和 tag, 在组里找 tag: 命中刷新时间戳; 缺失有空行占最小编号的空行
+ * (只算 miss); 组满则换出 last_used 最小的行 (miss 和 eviction 都加一).
  * 坑1: b+s 最大到 64, addr >> 64 是未定义行为, 单独判; s==0 也另走一支.
  * 坑2: -v 时只追加 " hit" / " miss" / " miss eviction", 不换行(框架补).
  */
@@ -58,18 +64,18 @@ static void access_cache(uint64_t addr)
 
     tick++;
 
-    if (s == 0)                                   /* 只有 1 组 */
+    if (s == 0)                                   /* only one set */
         set = 0;
     else
-        set = (addr >> b) & ((1ULL << s) - 1);    /* 组号 = 地址[b+s-1:b] */
+        set = (addr >> b) & ((1ULL << s) - 1);    /* set index = bits [b+s-1:b] */
     if (b + s >= 64)
-        tag = 0;                                  /* tag 域为空, 别移位 64 */
+        tag = 0;                                  /* empty tag field, don't shift 64 */
     else
         tag = addr >> (b + s);
 
     lines = cache + (size_t)set * (size_t)E;
 
-    for (i = 0; i < E; i++) {                     /* 找 tag, 顺手记第一个空行 */
+    for (i = 0; i < E; i++) {                     /* find tag, note first invalid line */
         if (lines[i].valid && lines[i].tag == tag) {
             hit = 1;
             break;
@@ -84,14 +90,14 @@ static void access_cache(uint64_t addr)
         if (verbose)
             printf(" hit");
     } else if (empty >= 0) {
-        misses++;                                 /* 有空行: 只算 miss */
+        misses++;                                 /* free line: miss, no eviction */
         lines[empty].valid = 1;
         lines[empty].tag = tag;
         lines[empty].last_used = tick;
         if (verbose)
             printf(" miss");
     } else {
-        int lru = 0;                              /* 组满: miss + eviction */
+        int lru = 0;                              /* full set: miss + eviction */
         for (i = 1; i < E; i++)
             if (lines[i].last_used < lines[lru].last_used)
                 lru = i;
@@ -104,7 +110,7 @@ static void access_cache(uint64_t addr)
     }
 }
 
-/* replay - 重放 trace: 跳过 I, M 拆成两次同地址访问 */
+/* replay - run every data access in the trace through the cache */
 static void replay(FILE *fp)
 {
     char line[256];
